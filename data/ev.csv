@@ -1,0 +1,19 @@
+year,make,model,engine,horsepower,mpg,gasType,gasTankSize,batteryLife
+2023, Tesla, Model S, Dual Motor Electric, 670, 124 MPGe, Electric, null, 405 miles
+2023, Tesla, Model 3, Single/Dual Motor Electric, 283-455, 132 MPGe, Electric, null, 358 miles
+2023, Tesla, Model X, Dual Motor Electric, 670, 102 MPGe, Electric, null, 348 miles
+2023, Tesla, Model Y, Dual Motor Electric, 384, 122 MPGe, Electric, null, 330 miles
+2023, Rivian, R1T, Quad Motor Electric, 835, 70 MPGe, Electric, null, 400 miles
+2023, Rivian, R1S, Quad Motor Electric, 835, 69 MPGe, Electric, null, 400 miles
+2023, Ford, F-150 Lightning, Dual Motor Electric, 580, 66 MPGe, Electric, null, 320 miles
+2023, GMC, Hummer EV, Triple Motor Electric, 1000, 53 MPGe, Electric, null, 329 miles
+2023, Lucid, Air Grand Touring, Dual Motor Electric, 819, 131 MPGe, Electric, null, 516 miles
+2023, Chevrolet, Bolt EV, Single Motor Electric, 200, 120 MPGe, Electric, null, 259 miles
+2023,Tesla,Model X Plaid,Electric,1020,98,Electric,null,333v
+2023,Tesla,Model S,Electric,1020,120,Electric,null,405
+2023,Tesla,Model 3,Electric,283,132,Electric,null,358
+2023,Porsche,Taycan,Electric,750,79,Electric,null,246
+2023,Mini,Cooper SE,Electric,181,110,Electric,null,114
+023,Rivian,R1T,Electric,835,74,Electric,null,314
+2023,Rivian,R1S,Electric,835,70,Electric,null,316
+2023,Tesla,Cybertruck,Electric,845,80,Electric,null,340

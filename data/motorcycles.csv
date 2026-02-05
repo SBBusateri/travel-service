@@ -1,0 +1,11 @@
+year,make,model,engine,horsepower,mpg,gasType,gasTankSize,batteryLife
+2023, Yamaha, MT-09, 890cc Inline-3, 117, 49, Regular, 3.7, null
+2023, Honda, CBR1000RR, 999cc Inline-4, 183, 40, Premium, 4.3, null
+2023, Kawasaki, Ninja 650, 649cc Parallel-Twin, 67, 50, Regular, 4.0, null
+2023, Suzuki, GSX-S1000, 999cc Inline-4, 150, 44, Premium, 4.2, null
+2023, Ducati, Panigale V4, 1103cc V4, 215, 30, Premium, 4.2, null
+2023, Harley-Davidson, Sportster S, 1252cc V-Twin, 121, 48, Premium, 3.1, null
+2023, BMW, S 1000 RR, 999cc Inline-4, 205, 37, Premium, 4.4, null
+2023, KTM, 1290 Super Duke R, 1301cc V-Twin, 180, 38, Premium, 4.2, null
+2023, Triumph, Speed Triple 1200 RS, 1160cc Inline-3, 178, 41, Premium, 4.1, null
+2023, Indian, FTR 1200, 1203cc V-Twin, 120, 36, Premium, 3.4, null

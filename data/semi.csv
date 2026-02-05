@@ -1,0 +1,10 @@
+year,make,model,engine,horsepower,mpg,gasType,gasTankSize,batteryLife
+2023, Freightliner, Cascadia, 14.8L I6 Turbo Diesel, 505, 7, Diesel, 120, null
+2023, Volvo, VNL 860, 12.8L I6 Turbo Diesel, 455, 8, Diesel, 150, null
+2023, Kenworth, T680, 12.9L I6 Turbo Diesel, 510, 7, Diesel, 120, null
+2023, Peterbilt, 579, 12.9L I6 Turbo Diesel, 500, 6.5, Diesel, 150, null
+2023, International, LT625, 12.4L I6 Turbo Diesel, 475, 7.2, Diesel, 120, null
+2023, Mack, Anthem, 13.0L I6 Turbo Diesel, 505, 7.5, Diesel, 150, null
+2023, Western Star, 49X, 14.8L I6 Turbo Diesel, 530, 6.8, Diesel, 150, null
+2023, Nikola, Tre BEV, Electric, 645, 2.3 MPGe, Electric, null, 350 miles
+2023, Volvo, VNR Electric, Electric, 455, 2.5 MPGe, Electric, null, 275 miles
