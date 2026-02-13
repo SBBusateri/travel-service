@@ -179,6 +179,7 @@ app.post('/api/carInfo', async (req, res) => {
       const prediction = carModel.predict(input).dataSync();
       [horsepower, mpg, gasTankSize] = prediction;
       input.dispose();
+      prediction.dispose(); // Dispose prediction tensor
     } else {
       // Fallback to actual data if model is not available
       horsepower = car.horsepower;
