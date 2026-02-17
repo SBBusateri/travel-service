@@ -16,7 +16,11 @@ const PORT = process.env.PORT || 3001;
 // Security middleware
 app.use(helmet());
 app.use(cors({
-  origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+  origin: [
+    process.env.FRONTEND_URL,
+    'http://localhost:5173',
+    'http://localhost:8080'
+  ].filter(Boolean),
   credentials: true
 }));
 
@@ -112,6 +116,102 @@ app.get('/api/years', (req, res) => {
     res.json(years);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch years' });
+  }
+});
+
+// Google Places API (New) proxy endpoints
+app.get('/api/places/autocomplete', async (req, res) => {
+  try {
+    const { input, sessionToken } = req.query;
+    if (!input || typeof input !== 'string') {
+      return res.status(400).json({ error: 'input query param is required' });
+    }
+
+    if (!process.env.GOOGLE_MAPS_API_KEY) {
+      return res.status(500).json({ error: 'Google Maps API key not configured' });
+    }
+
+    const requestBody = {
+      input,
+      languageCode: 'en',
+      regionCode: 'US',
+      includedPrimaryTypes: ['street_address', 'premise', 'route', 'locality', 'postal_code']
+    };
+
+    if (sessionToken && typeof sessionToken === 'string') {
+      requestBody.sessionToken = sessionToken;
+    }
+
+    const response = await fetch('https://places.googleapis.com/v1/places:autocomplete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': process.env.GOOGLE_MAPS_API_KEY,
+        'X-Goog-FieldMask': 'suggestions.placePrediction.placeId,suggestions.placePrediction.text.text'
+      },
+      body: JSON.stringify(requestBody)
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      return res.status(response.status).json({ error: 'Places autocomplete failed', details: data });
+    }
+
+    const suggestions = (data.suggestions || [])
+      .map((s) => s?.placePrediction)
+      .filter(Boolean)
+      .map((p) => ({
+        placeId: p.placeId,
+        description: p.text?.text || ''
+      }));
+
+    res.json({ suggestions });
+  } catch (error) {
+    console.error('Error in /api/places/autocomplete:', error);
+    res.status(500).json({ error: 'Failed to autocomplete places' });
+  }
+});
+
+app.get('/api/places/details', async (req, res) => {
+  try {
+    const { placeId, sessionToken } = req.query;
+    if (!placeId || typeof placeId !== 'string') {
+      return res.status(400).json({ error: 'placeId query param is required' });
+    }
+
+    if (!process.env.GOOGLE_MAPS_API_KEY) {
+      return res.status(500).json({ error: 'Google Maps API key not configured' });
+    }
+
+    const url = new URL(`https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`);
+    if (sessionToken && typeof sessionToken === 'string') {
+      url.searchParams.set('sessionToken', sessionToken);
+    }
+
+    const response = await fetch(url, {
+      headers: {
+        'X-Goog-Api-Key': process.env.GOOGLE_MAPS_API_KEY,
+        'X-Goog-FieldMask': 'id,formattedAddress,displayName,location'
+      }
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+      return res.status(response.status).json({ error: 'Places details failed', details: data });
+    }
+
+    if (!data.location) {
+      return res.status(500).json({ error: 'Place location unavailable' });
+    }
+
+    res.json({
+      placeId: data.id,
+      address: data.formattedAddress || data.displayName?.text || '',
+      location: data.location
+    });
+  } catch (error) {
+    console.error('Error in /api/places/details:', error);
+    res.status(500).json({ error: 'Failed to fetch place details' });
   }
 });
 
