@@ -12,6 +12,20 @@ dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 3001;
+const METERS_PER_MILE = 1609.34;
+const GAS_SEARCH_RADII_METERS = [8046, 16093, 24140, 32186, 48280]; // 5, 10, 15, 20, 30 miles
+const ROUTE_DEVIATION_MILES = 12;
+const SEARCH_OFFSETS_METERS = [0, -8046, 8046, -16093, 16093, -24140, 24140];
+const MIN_STOP_SPACING_MILES = 25;
+const MIN_PROGRESS_METERS = METERS_PER_MILE; // Ensure loop advances at least 1 mile
+const PLACES_FIELD_MASK = [
+  'places.id',
+  'places.displayName',
+  'places.formattedAddress',
+  'places.shortFormattedAddress',
+  'places.location',
+  'places.types'
+].join(',');
 
 // Security middleware
 app.use(helmet());
@@ -116,6 +130,142 @@ app.get('/api/years', (req, res) => {
     res.json(years);
   } catch (error) {
     res.status(500).json({ error: 'Failed to fetch years' });
+  }
+});
+
+app.post('/api/routes/gas-stops', async (req, res) => {
+  try {
+    const { start, destination, adjustedRangeMiles } = req.body;
+
+    if (!isValidLocation(start) || !isValidLocation(destination)) {
+      return res.status(400).json({ error: 'start and destination with lat/lng are required' });
+    }
+
+    if (!adjustedRangeMiles || adjustedRangeMiles <= 0) {
+      return res.status(400).json({ error: 'adjustedRangeMiles must be a positive number' });
+    }
+
+    if (!process.env.GOOGLE_MAPS_API_KEY) {
+      return res.status(500).json({ error: 'Google Maps API key not configured' });
+    }
+
+    const effectiveRangeMiles = Math.max(adjustedRangeMiles - 35, 50);
+    const toleranceBehindMiles = 20;
+    const toleranceAheadMiles = 10;
+    const finalBufferMiles = 5;
+
+    const directionsRoute = await fetchDirectionsRoute(start, destination);
+    if (!directionsRoute) {
+      return res.status(500).json({ error: 'Directions route unavailable' });
+    }
+
+    const polyline = directionsRoute.overview_polyline?.points;
+    if (!polyline) {
+      return res.status(500).json({ error: 'Route polyline unavailable' });
+    }
+
+    const path = decodePolyline(polyline);
+    if (!path.length) {
+      return res.status(500).json({ error: 'Decoded route path is empty' });
+    }
+
+    const cumulative = buildCumulativeDistances(path);
+    const totalDistanceMeters = cumulative[cumulative.length - 1];
+    const effectiveRangeMeters = effectiveRangeMiles * METERS_PER_MILE;
+    const toleranceBehindMeters = toleranceBehindMiles * METERS_PER_MILE;
+    const toleranceAheadMeters = toleranceAheadMiles * METERS_PER_MILE;
+    const finalBufferMeters = finalBufferMiles * METERS_PER_MILE;
+
+    const stops = [];
+    const usedPlaceIds = new Set();
+
+    stops.push({
+      type: 'start',
+      name: 'Start',
+      address: start.address || '',
+      location: start,
+      distanceFromStartMiles: 0,
+      distanceFromLastMiles: 0
+    });
+
+    let currentDistanceMeters = 0;
+    let lastStopLocation = { lat: start.lat, lng: start.lng };
+
+    while (currentDistanceMeters + toleranceBehindMeters < totalDistanceMeters - finalBufferMeters) {
+      const idealDistance = currentDistanceMeters + effectiveRangeMeters;
+      const lowerBound = Math.max(
+        currentDistanceMeters + Math.max(effectiveRangeMeters - toleranceBehindMeters, METERS_PER_MILE),
+        currentDistanceMeters + METERS_PER_MILE
+      );
+      const upperBound = Math.min(currentDistanceMeters + effectiveRangeMeters + toleranceAheadMeters, totalDistanceMeters - finalBufferMeters);
+
+      if (upperBound <= lowerBound) {
+        break;
+      }
+
+      const targetDistance = clamp(idealDistance, lowerBound, upperBound);
+      const station = await findStationAlongRoute({
+        path,
+        cumulative,
+        targetDistance,
+        minDistance: lowerBound,
+        maxDistance: upperBound,
+        usedPlaceIds,
+        lastStopLocation,
+        currentDistanceMeters
+      });
+
+      if (!station) {
+        if (upperBound <= currentDistanceMeters + MIN_PROGRESS_METERS) {
+          break;
+        }
+        currentDistanceMeters = upperBound;
+        continue;
+      }
+
+      stops.push({
+        type: 'fuel',
+        name: station.name,
+        address: station.address,
+        location: station.location,
+        placeId: station.placeId,
+        distanceFromStartMiles: Number((station.distanceFromStartMeters / METERS_PER_MILE).toFixed(1)),
+        distanceFromLastMiles: Number(station.distanceFromLastMiles.toFixed(1))
+      });
+
+      const identifier = station.placeId || extractShortName(station.name);
+      if (identifier) {
+        usedPlaceIds.add(identifier);
+      }
+
+      lastStopLocation = station.location;
+      currentDistanceMeters = Math.max(
+        station.distanceFromStartMeters,
+        currentDistanceMeters + MIN_PROGRESS_METERS
+      );
+    }
+
+    stops.push({
+      type: 'destination',
+      name: 'Destination',
+      address: destination.address || '',
+      location: destination,
+      distanceFromStartMiles: Number((totalDistanceMeters / METERS_PER_MILE).toFixed(1)),
+      distanceFromLastMiles: Number((haversineDistance(lastStopLocation, destination) / METERS_PER_MILE).toFixed(1))
+    });
+
+    res.json({
+      stops,
+      totalDistanceMiles: Number((totalDistanceMeters / METERS_PER_MILE).toFixed(1)),
+      effectiveRangeMiles,
+      toleranceMiles: {
+        behind: toleranceBehindMiles,
+        ahead: toleranceAheadMiles
+      }
+    });
+  } catch (error) {
+    console.error('Error in /api/routes/gas-stops:', error);
+    res.status(500).json({ error: 'Failed to compute gas stops' });
   }
 });
 
@@ -388,3 +538,301 @@ async function startServer() {
 startServer().catch(console.error);
 
 export default app;
+
+function isValidLocation(location) {
+  return (
+    location &&
+    typeof location.lat === 'number' &&
+    typeof location.lng === 'number'
+  );
+}
+
+async function fetchDirectionsRoute(start, destination) {
+  const url = new URL('https://maps.googleapis.com/maps/api/directions/json');
+  url.searchParams.set('origin', `${start.lat},${start.lng}`);
+  url.searchParams.set('destination', `${destination.lat},${destination.lng}`);
+  url.searchParams.set('mode', 'driving');
+  url.searchParams.set('key', process.env.GOOGLE_MAPS_API_KEY);
+
+  const response = await fetch(url);
+  const data = await response.json();
+
+  if (data.status !== 'OK') {
+    console.error('Directions API error:', data.status, data.error_message);
+    return null;
+  }
+
+  return data.routes?.[0] || null;
+}
+
+async function findNearestGasStation(location, options = {}) {
+  const { maxDeviationMiles = ROUTE_DEVIATION_MILES, usedPlaceIds } = options;
+  const locationLatLng = {
+    lat: location.lat ?? location.latitude,
+    lng: location.lng ?? location.longitude
+  };
+
+  let bestCandidate = null;
+
+  for (const radius of GAS_SEARCH_RADII_METERS) {
+    const places = await callPlacesSearchNearby(locationLatLng, radius);
+
+    if (!places) {
+      continue;
+    }
+
+    for (const place of places) {
+      const lat = place?.location?.latitude;
+      const lng = place?.location?.longitude;
+
+      if (typeof lat !== 'number' || typeof lng !== 'number') {
+        continue;
+      }
+
+      const placeIdentifier = place.id || place.name;
+
+      if (placeIdentifier && usedPlaceIds?.has(placeIdentifier)) {
+        continue;
+      }
+
+      const candidateLocation = { lat, lng };
+      const deviationMiles = haversineDistance(locationLatLng, candidateLocation) / METERS_PER_MILE;
+
+      if (Number.isFinite(maxDeviationMiles) && deviationMiles > maxDeviationMiles) {
+        continue;
+      }
+
+      const distanceFromQueryMeters = haversineDistance(locationLatLng, candidateLocation);
+      const candidate = {
+        placeId: placeIdentifier,
+        name: place.displayName?.text || place.displayName || extractShortName(place.name) || 'Gas Station',
+        address: place.formattedAddress || place.shortFormattedAddress || '',
+        location: candidateLocation,
+        deviationMiles,
+        distanceFromQueryMeters
+      };
+
+      if (!bestCandidate || distanceFromQueryMeters < bestCandidate.distanceFromQueryMeters) {
+        bestCandidate = candidate;
+      }
+    }
+
+    if (bestCandidate) {
+      return bestCandidate;
+    }
+  }
+
+  return bestCandidate;
+}
+
+async function findStationAlongRoute({
+  path,
+  cumulative,
+  targetDistance,
+  minDistance,
+  maxDistance,
+  usedPlaceIds,
+  lastStopLocation,
+  currentDistanceMeters
+}) {
+  const candidateDistancesSet = new Set();
+
+  for (const offset of SEARCH_OFFSETS_METERS) {
+    const candidate = clamp(targetDistance + offset, minDistance, maxDistance);
+    if (candidate > currentDistanceMeters + MIN_PROGRESS_METERS) {
+      candidateDistancesSet.add(candidate);
+    }
+  }
+
+  if (!candidateDistancesSet.size) {
+    const fallback = clamp(targetDistance, minDistance, maxDistance);
+    if (fallback > currentDistanceMeters + MIN_PROGRESS_METERS) {
+      candidateDistancesSet.add(fallback);
+    }
+  }
+
+  const candidateDistances = Array.from(candidateDistancesSet).sort(
+    (a, b) => Math.abs(a - targetDistance) - Math.abs(b - targetDistance)
+  );
+
+  const deviationBudgets = [ROUTE_DEVIATION_MILES, ROUTE_DEVIATION_MILES * 1.5];
+
+  for (const candidateDistance of candidateDistances) {
+    const waypoint = getCoordinateAtDistance(path, cumulative, candidateDistance);
+    if (!waypoint) {
+      continue;
+    }
+
+    for (const deviationBudget of deviationBudgets) {
+      const station = await findNearestGasStation(waypoint, {
+        maxDeviationMiles: deviationBudget,
+        usedPlaceIds
+      });
+
+      if (!station) {
+        continue;
+      }
+
+      const distanceFromLastMiles = haversineDistance(lastStopLocation, station.location) / METERS_PER_MILE;
+
+      if (distanceFromLastMiles < MIN_STOP_SPACING_MILES) {
+        continue;
+      }
+
+      return {
+        ...station,
+        distanceFromStartMeters: candidateDistance,
+        distanceFromLastMiles
+      };
+    }
+  }
+
+  return null;
+}
+
+async function callPlacesSearchNearby(location, radius) {
+  const body = {
+    includedPrimaryTypes: ['gas_station'],
+    locationRestriction: {
+      circle: {
+        center: {
+          latitude: location.lat,
+          longitude: location.lng
+        },
+        radius: Math.min(radius, 50000)
+      }
+    },
+    maxResultCount: 10,
+    rankPreference: 'DISTANCE'
+  };
+
+  try {
+    const response = await fetch('https://places.googleapis.com/v1/places:searchNearby', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': process.env.GOOGLE_MAPS_API_KEY,
+        'X-Goog-FieldMask': PLACES_FIELD_MASK
+      },
+      body: JSON.stringify(body)
+    });
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      console.error('Places searchNearby error:', response.status, errorBody);
+      return null;
+    }
+
+    const data = await response.json();
+    if (!Array.isArray(data.places) || !data.places.length) {
+      return null;
+    }
+
+    return data.places;
+  } catch (error) {
+    console.error('Places searchNearby request failed:', error);
+    return null;
+  }
+}
+
+function extractShortName(name) {
+  if (!name) {
+    return '';
+  }
+
+  const parts = name.split('/');
+  return parts.length ? parts[parts.length - 1] : name;
+}
+
+function buildCumulativeDistances(path) {
+  const cumulative = [0];
+  for (let i = 1; i < path.length; i += 1) {
+    const segment = haversineDistance(path[i - 1], path[i]);
+    cumulative.push(cumulative[i - 1] + segment);
+  }
+  return cumulative;
+}
+
+function getCoordinateAtDistance(path, cumulative, targetDistance) {
+  const total = cumulative[cumulative.length - 1];
+  if (targetDistance >= total) {
+    return path[path.length - 1];
+  }
+
+  for (let i = 1; i < cumulative.length; i += 1) {
+    if (cumulative[i] >= targetDistance) {
+      const prevDist = cumulative[i - 1];
+      const segmentDist = cumulative[i] - prevDist;
+      const ratio = segmentDist === 0 ? 0 : (targetDistance - prevDist) / segmentDist;
+      return {
+        lat: path[i - 1].lat + (path[i].lat - path[i - 1].lat) * ratio,
+        lng: path[i - 1].lng + (path[i].lng - path[i - 1].lng) * ratio
+      };
+    }
+  }
+
+  return path[path.length - 1];
+}
+
+function haversineDistance(a, b) {
+  const R = 6371000; // meters
+  const lat1 = toRadians(a.lat);
+  const lat2 = toRadians(b.lat);
+  const deltaLat = toRadians(b.lat - a.lat);
+  const deltaLng = toRadians(b.lng - a.lng);
+
+  const sinLat = Math.sin(deltaLat / 2);
+  const sinLng = Math.sin(deltaLng / 2);
+
+  const h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLng * sinLng;
+  const c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+
+  return R * c;
+}
+
+function toRadians(value) {
+  return (value * Math.PI) / 180;
+}
+
+function decodePolyline(encoded) {
+  let index = 0;
+  const len = encoded.length;
+  const path = [];
+  let lat = 0;
+  let lng = 0;
+
+  while (index < len) {
+    let b;
+    let shift = 0;
+    let result = 0;
+
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+
+    const deltaLat = (result & 1) ? ~(result >> 1) : result >> 1;
+    lat += deltaLat;
+
+    shift = 0;
+    result = 0;
+
+    do {
+      b = encoded.charCodeAt(index++) - 63;
+      result |= (b & 0x1f) << shift;
+      shift += 5;
+    } while (b >= 0x20);
+
+    const deltaLng = (result & 1) ? ~(result >> 1) : result >> 1;
+    lng += deltaLng;
+
+    path.push({ lat: lat / 1e5, lng: lng / 1e5 });
+  }
+
+  return path;
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
