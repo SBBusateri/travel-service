@@ -27,7 +27,9 @@ const PLACES_FIELD_MASK = [
   'places.formattedAddress',
   'places.shortFormattedAddress',
   'places.location',
-  'places.types'
+  'places.types',
+  'places.regularOpeningHours.weekdayDescriptions',
+  'places.currentOpeningHours.openNow'
 ].join(',');
 
 // Security middleware
@@ -233,7 +235,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
           distanceFromStartMiles: Number(
             (earlyStation.distanceFromStartMeters / METERS_PER_MILE).toFixed(1)
           ),
-          distanceFromLastMiles: Number(earlyStation.distanceFromLastMiles.toFixed(1))
+          distanceFromLastMiles: Number(earlyStation.distanceFromLastMiles.toFixed(1)),
+          hours: earlyStation.hours ?? null,
+          isOpenNow: typeof earlyStation.isOpenNow === 'boolean' ? earlyStation.isOpenNow : null
         });
 
         const identifier = earlyStation.placeId || extractShortName(earlyStation.name);
@@ -288,7 +292,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
         location: station.location,
         placeId: station.placeId,
         distanceFromStartMiles: Number((station.distanceFromStartMeters / METERS_PER_MILE).toFixed(1)),
-        distanceFromLastMiles: Number(station.distanceFromLastMiles.toFixed(1))
+        distanceFromLastMiles: Number(station.distanceFromLastMiles.toFixed(1)),
+        hours: station.hours ?? null,
+        isOpenNow: typeof station.isOpenNow === 'boolean' ? station.isOpenNow : null
       });
 
       const identifier = station.placeId || extractShortName(station.name);
@@ -667,7 +673,13 @@ async function findNearestGasStation(location, options = {}) {
         address: place.formattedAddress || place.shortFormattedAddress || '',
         location: candidateLocation,
         deviationMiles,
-        distanceFromQueryMeters
+        distanceFromQueryMeters,
+        hours: Array.isArray(place.regularOpeningHours?.weekdayDescriptions)
+          ? place.regularOpeningHours.weekdayDescriptions
+          : null,
+        isOpenNow: typeof place.currentOpeningHours?.openNow === 'boolean'
+          ? place.currentOpeningHours.openNow
+          : null
       };
 
       if (!bestCandidate || distanceFromQueryMeters < bestCandidate.distanceFromQueryMeters) {
