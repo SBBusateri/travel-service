@@ -21,6 +21,8 @@ const MIN_PROGRESS_METERS = METERS_PER_MILE; // Ensure loop advances at least 1 
 const EARLY_STOP_TARGET_MILES = 1.2;
 const EARLY_STOP_MAX_MILES = 8;
 const EARLY_STOP_MIN_PROGRESS_METERS = METERS_PER_MILE * 0.25;
+const WEEK_MINUTES = 7 * 24 * 60;
+const DEFAULT_SPEED_MPS = 26.8224; // ~60 mph
 const PLACES_FIELD_MASK = [
   'places.id',
   'places.displayName',
@@ -28,6 +30,12 @@ const PLACES_FIELD_MASK = [
   'places.shortFormattedAddress',
   'places.location',
   'places.types',
+  'places.regularOpeningHours.periods.open.day',
+  'places.regularOpeningHours.periods.open.hour',
+  'places.regularOpeningHours.periods.open.minute',
+  'places.regularOpeningHours.periods.close.day',
+  'places.regularOpeningHours.periods.close.hour',
+  'places.regularOpeningHours.periods.close.minute',
   'places.regularOpeningHours.weekdayDescriptions',
   'places.currentOpeningHours.openNow'
 ].join(',');
@@ -140,7 +148,7 @@ app.get('/api/years', (req, res) => {
 
 app.post('/api/routes/gas-stops', async (req, res) => {
   try {
-    const { start, destination, adjustedRangeMiles } = req.body;
+    const { start, destination, adjustedRangeMiles, departureTime } = req.body;
 
     if (!isValidLocation(start) || !isValidLocation(destination)) {
       return res.status(400).json({ error: 'start and destination with lat/lng are required' });
@@ -176,6 +184,17 @@ app.post('/api/routes/gas-stops', async (req, res) => {
 
     const cumulative = buildCumulativeDistances(path);
     const totalDistanceMeters = cumulative[cumulative.length - 1];
+    const totalDurationSeconds = directionsRoute.legs?.reduce(
+      (total, leg) => total + (leg.duration?.value ?? 0),
+      0
+    ) ?? 0;
+    const secondsPerMeter = totalDistanceMeters > 0 && totalDurationSeconds > 0
+      ? totalDurationSeconds / totalDistanceMeters
+      : 1 / DEFAULT_SPEED_MPS;
+    const departureDate = departureTime ? new Date(departureTime) : new Date();
+    if (Number.isNaN(departureDate.getTime())) {
+      departureDate.setTime(Date.now());
+    }
     const effectiveRangeMeters = effectiveRangeMiles * METERS_PER_MILE;
     const toleranceBehindMeters = toleranceBehindMiles * METERS_PER_MILE;
     const toleranceAheadMeters = toleranceAheadMiles * METERS_PER_MILE;
@@ -190,7 +209,8 @@ app.post('/api/routes/gas-stops', async (req, res) => {
       address: start.address || '',
       location: start,
       distanceFromStartMiles: 0,
-      distanceFromLastMiles: 0
+      distanceFromLastMiles: 0,
+      arrivalTime: departureDate.toISOString()
     });
 
     let currentDistanceMeters = 0;
@@ -222,7 +242,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
         lastStopLocation,
         currentDistanceMeters,
         minStopSpacingMiles: 0,
-        minProgressMeters: EARLY_STOP_MIN_PROGRESS_METERS
+        minProgressMeters: EARLY_STOP_MIN_PROGRESS_METERS,
+        secondsPerMeter,
+        departureDate
       });
 
       if (earlyStation) {
@@ -237,7 +259,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
           ),
           distanceFromLastMiles: Number(earlyStation.distanceFromLastMiles.toFixed(1)),
           hours: earlyStation.hours ?? null,
-          isOpenNow: typeof earlyStation.isOpenNow === 'boolean' ? earlyStation.isOpenNow : null
+          isOpenNow: typeof earlyStation.isOpenNow === 'boolean' ? earlyStation.isOpenNow : null,
+          arrivalTime: earlyStation.arrivalTime?.toISOString?.() ?? null,
+          hoursAvailable: earlyStation.hoursAvailable
         });
 
         const identifier = earlyStation.placeId || extractShortName(earlyStation.name);
@@ -274,7 +298,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
         maxDistance: upperBound,
         usedPlaceIds,
         lastStopLocation,
-        currentDistanceMeters
+        currentDistanceMeters,
+        secondsPerMeter,
+        departureDate
       });
 
       if (!station) {
@@ -294,7 +320,9 @@ app.post('/api/routes/gas-stops', async (req, res) => {
         distanceFromStartMiles: Number((station.distanceFromStartMeters / METERS_PER_MILE).toFixed(1)),
         distanceFromLastMiles: Number(station.distanceFromLastMiles.toFixed(1)),
         hours: station.hours ?? null,
-        isOpenNow: typeof station.isOpenNow === 'boolean' ? station.isOpenNow : null
+        isOpenNow: typeof station.isOpenNow === 'boolean' ? station.isOpenNow : null,
+        arrivalTime: station.arrivalTime?.toISOString?.() ?? null,
+        hoursAvailable: station.hoursAvailable
       });
 
       const identifier = station.placeId || extractShortName(station.name);
@@ -315,7 +343,8 @@ app.post('/api/routes/gas-stops', async (req, res) => {
       address: destination.address || '',
       location: destination,
       distanceFromStartMiles: Number((totalDistanceMeters / METERS_PER_MILE).toFixed(1)),
-      distanceFromLastMiles: Number((haversineDistance(lastStopLocation, destination) / METERS_PER_MILE).toFixed(1))
+      distanceFromLastMiles: Number((haversineDistance(lastStopLocation, destination) / METERS_PER_MILE).toFixed(1)),
+      arrivalTime: computeArrivalTime(totalDistanceMeters, departureDate, secondsPerMeter)?.toISOString?.() ?? null
     });
 
     res.json({
@@ -679,6 +708,9 @@ async function findNearestGasStation(location, options = {}) {
           : null,
         isOpenNow: typeof place.currentOpeningHours?.openNow === 'boolean'
           ? place.currentOpeningHours.openNow
+          : null,
+        openingHoursPeriods: Array.isArray(place.regularOpeningHours?.periods)
+          ? place.regularOpeningHours.periods
           : null
       };
 
@@ -705,7 +737,9 @@ async function findStationAlongRoute({
   lastStopLocation,
   currentDistanceMeters,
   minStopSpacingMiles = MIN_STOP_SPACING_MILES,
-  minProgressMeters = MIN_PROGRESS_METERS
+  minProgressMeters = MIN_PROGRESS_METERS,
+  secondsPerMeter,
+  departureDate
 }) {
   const candidateDistancesSet = new Set();
 
@@ -728,6 +762,7 @@ async function findStationAlongRoute({
   );
 
   const deviationBudgets = [ROUTE_DEVIATION_MILES, ROUTE_DEVIATION_MILES * 1.5];
+  let backup24HourStation = null;
 
   for (const candidateDistance of candidateDistances) {
     const waypoint = getCoordinateAtDistance(path, cumulative, candidateDistance);
@@ -751,15 +786,33 @@ async function findStationAlongRoute({
         continue;
       }
 
+      const arrivalTime = computeArrivalTime(candidateDistance, departureDate, secondsPerMeter);
+      const openingEvaluation = evaluateStationOpenState(station.openingHoursPeriods, arrivalTime);
+
+      if (openingEvaluation.isOpen === false) {
+        if (openingEvaluation.isTwentyFourHours && !backup24HourStation) {
+          backup24HourStation = {
+            ...station,
+            distanceFromStartMeters: candidateDistance,
+            distanceFromLastMiles,
+            arrivalTime,
+            hoursAvailable: openingEvaluation.hoursAvailable
+          };
+        }
+        continue;
+      }
+
       return {
         ...station,
         distanceFromStartMeters: candidateDistance,
-        distanceFromLastMiles
+        distanceFromLastMiles,
+        arrivalTime,
+        hoursAvailable: openingEvaluation.hoursAvailable
       };
     }
   }
 
-  return null;
+  return backup24HourStation;
 }
 
 async function callPlacesSearchNearby(location, radius) {
@@ -907,4 +960,85 @@ function decodePolyline(encoded) {
 
 function clamp(value, min, max) {
   return Math.min(Math.max(value, min), max);
+}
+
+function computeArrivalTime(distanceMeters, departureDate, secondsPerMeter) {
+  if (!departureDate || typeof secondsPerMeter !== 'number') {
+    return null;
+  }
+  const arrival = new Date(departureDate.getTime() + distanceMeters * secondsPerMeter * 1000);
+  if (Number.isNaN(arrival.getTime())) {
+    return null;
+  }
+  return arrival;
+}
+
+function evaluateStationOpenState(periods, arrivalTime) {
+  if (!Array.isArray(periods) || !arrivalTime) {
+    return {
+      isOpen: null,
+      isTwentyFourHours: false,
+      hoursAvailable: false
+    };
+  }
+
+  const arrivalMinutes = arrivalTime.getDay() * 24 * 60 + arrivalTime.getHours() * 60 + arrivalTime.getMinutes();
+  const normalizedArrival = ((arrivalMinutes % WEEK_MINUTES) + WEEK_MINUTES) % WEEK_MINUTES;
+
+  for (const period of periods) {
+    const open = period?.open;
+    const close = period?.close;
+
+    if (!open) {
+      continue;
+    }
+
+    const openMinutes = (open.day ?? 0) * 24 * 60 + (open.hour ?? 0) * 60 + (open.minute ?? 0);
+    let closeMinutes;
+
+    if (close) {
+      closeMinutes = (close.day ?? 0) * 24 * 60 + (close.hour ?? 0) * 60 + (close.minute ?? 0);
+    } else {
+      // If no close provided, assume 24 hours from open
+      closeMinutes = openMinutes + 24 * 60;
+    }
+
+    const spansIntoNextWeek = closeMinutes <= openMinutes;
+    const normalizedOpen = ((openMinutes % WEEK_MINUTES) + WEEK_MINUTES) % WEEK_MINUTES;
+    let normalizedClose = ((closeMinutes % WEEK_MINUTES) + WEEK_MINUTES) % WEEK_MINUTES;
+
+    if (spansIntoNextWeek) {
+      normalizedClose += WEEK_MINUTES;
+    }
+
+    const arrivalForComparison = spansIntoNextWeek && normalizedArrival < normalizedOpen
+      ? normalizedArrival + WEEK_MINUTES
+      : normalizedArrival;
+
+    if (arrivalForComparison >= normalizedOpen && arrivalForComparison <= normalizedClose) {
+      const durationMinutes = closeMinutes - openMinutes;
+      return {
+        isOpen: true,
+        isTwentyFourHours: durationMinutes >= 24 * 60,
+        hoursAvailable: true
+      };
+    }
+  }
+
+  const has24HourPeriod = periods.some((period) => {
+    const open = period?.open;
+    const close = period?.close;
+    if (!open) return false;
+    if (!close) return true;
+    const openMinutes = (open.day ?? 0) * 24 * 60 + (open.hour ?? 0) * 60 + (open.minute ?? 0);
+    const closeMinutes = (close.day ?? 0) * 24 * 60 + (close.hour ?? 0) * 60 + (close.minute ?? 0);
+    const durationMinutes = closeMinutes - openMinutes;
+    return durationMinutes >= 24 * 60;
+  });
+
+  return {
+    isOpen: false,
+    isTwentyFourHours: has24HourPeriod,
+    hoursAvailable: true
+  };
 }
