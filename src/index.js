@@ -18,6 +18,9 @@ const ROUTE_DEVIATION_MILES = 12;
 const SEARCH_OFFSETS_METERS = [0, -8046, 8046, -16093, 16093, -24140, 24140];
 const MIN_STOP_SPACING_MILES = 25;
 const MIN_PROGRESS_METERS = METERS_PER_MILE; // Ensure loop advances at least 1 mile
+const EARLY_STOP_TARGET_MILES = 1.2;
+const EARLY_STOP_MAX_MILES = 8;
+const EARLY_STOP_MIN_PROGRESS_METERS = METERS_PER_MILE * 0.25;
 const PLACES_FIELD_MASK = [
   'places.id',
   'places.displayName',
@@ -190,6 +193,61 @@ app.post('/api/routes/gas-stops', async (req, res) => {
 
     let currentDistanceMeters = 0;
     let lastStopLocation = { lat: start.lat, lng: start.lng };
+
+    const earlyStopTargetMeters = Math.min(
+      EARLY_STOP_TARGET_MILES * METERS_PER_MILE,
+      totalDistanceMeters - finalBufferMeters
+    );
+    const earlyStopMaxMeters = Math.min(
+      EARLY_STOP_MAX_MILES * METERS_PER_MILE,
+      totalDistanceMeters - finalBufferMeters
+    );
+
+    if (
+      earlyStopMaxMeters > currentDistanceMeters + EARLY_STOP_MIN_PROGRESS_METERS &&
+      earlyStopTargetMeters > currentDistanceMeters
+    ) {
+      const earlyStation = await findStationAlongRoute({
+        path,
+        cumulative,
+        targetDistance: Math.max(
+          earlyStopTargetMeters,
+          currentDistanceMeters + EARLY_STOP_MIN_PROGRESS_METERS
+        ),
+        minDistance: currentDistanceMeters,
+        maxDistance: earlyStopMaxMeters,
+        usedPlaceIds,
+        lastStopLocation,
+        currentDistanceMeters,
+        minStopSpacingMiles: 0,
+        minProgressMeters: EARLY_STOP_MIN_PROGRESS_METERS
+      });
+
+      if (earlyStation) {
+        stops.push({
+          type: 'fuel',
+          name: earlyStation.name,
+          address: earlyStation.address,
+          location: earlyStation.location,
+          placeId: earlyStation.placeId,
+          distanceFromStartMiles: Number(
+            (earlyStation.distanceFromStartMeters / METERS_PER_MILE).toFixed(1)
+          ),
+          distanceFromLastMiles: Number(earlyStation.distanceFromLastMiles.toFixed(1))
+        });
+
+        const identifier = earlyStation.placeId || extractShortName(earlyStation.name);
+        if (identifier) {
+          usedPlaceIds.add(identifier);
+        }
+
+        lastStopLocation = earlyStation.location;
+        currentDistanceMeters = Math.max(
+          earlyStation.distanceFromStartMeters,
+          currentDistanceMeters + MIN_PROGRESS_METERS
+        );
+      }
+    }
 
     while (currentDistanceMeters + toleranceBehindMeters < totalDistanceMeters - finalBufferMeters) {
       const idealDistance = currentDistanceMeters + effectiveRangeMeters;
@@ -633,20 +691,22 @@ async function findStationAlongRoute({
   maxDistance,
   usedPlaceIds,
   lastStopLocation,
-  currentDistanceMeters
+  currentDistanceMeters,
+  minStopSpacingMiles = MIN_STOP_SPACING_MILES,
+  minProgressMeters = MIN_PROGRESS_METERS
 }) {
   const candidateDistancesSet = new Set();
 
   for (const offset of SEARCH_OFFSETS_METERS) {
     const candidate = clamp(targetDistance + offset, minDistance, maxDistance);
-    if (candidate > currentDistanceMeters + MIN_PROGRESS_METERS) {
+    if (candidate > currentDistanceMeters + minProgressMeters) {
       candidateDistancesSet.add(candidate);
     }
   }
 
   if (!candidateDistancesSet.size) {
     const fallback = clamp(targetDistance, minDistance, maxDistance);
-    if (fallback > currentDistanceMeters + MIN_PROGRESS_METERS) {
+    if (fallback > currentDistanceMeters + minProgressMeters) {
       candidateDistancesSet.add(fallback);
     }
   }
@@ -675,7 +735,7 @@ async function findStationAlongRoute({
 
       const distanceFromLastMiles = haversineDistance(lastStopLocation, station.location) / METERS_PER_MILE;
 
-      if (distanceFromLastMiles < MIN_STOP_SPACING_MILES) {
+      if (distanceFromLastMiles < minStopSpacingMiles) {
         continue;
       }
 
