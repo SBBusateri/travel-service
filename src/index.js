@@ -23,6 +23,8 @@ const EARLY_STOP_MAX_MILES = 8;
 const EARLY_STOP_MIN_PROGRESS_METERS = METERS_PER_MILE * 0.25;
 const WEEK_MINUTES = 7 * 24 * 60;
 const DEFAULT_SPEED_MPS = 26.8224; // ~60 mph
+const OVERNIGHT_START_HOUR = 23;
+const OVERNIGHT_END_HOUR = 6;
 const PLACES_FIELD_MASK = [
   'places.id',
   'places.displayName',
@@ -659,7 +661,11 @@ async function fetchDirectionsRoute(start, destination) {
 }
 
 async function findNearestGasStation(location, options = {}) {
-  const { maxDeviationMiles = ROUTE_DEVIATION_MILES, usedPlaceIds } = options;
+  const {
+    maxDeviationMiles = ROUTE_DEVIATION_MILES,
+    usedPlaceIds,
+    requireTwentyFourHours = false
+  } = options;
   const locationLatLng = {
     lat: location.lat ?? location.latitude,
     lng: location.lng ?? location.longitude
@@ -696,6 +702,15 @@ async function findNearestGasStation(location, options = {}) {
       }
 
       const distanceFromQueryMeters = haversineDistance(locationLatLng, candidateLocation);
+      const openingHoursPeriods = Array.isArray(place.regularOpeningHours?.periods)
+        ? place.regularOpeningHours.periods
+        : null;
+      const candidateIsTwentyFourHours = hasTwentyFourHourPeriod(openingHoursPeriods);
+
+      if (requireTwentyFourHours && !candidateIsTwentyFourHours) {
+        continue;
+      }
+
       const candidate = {
         placeId: placeIdentifier,
         name: place.displayName?.text || place.displayName || extractShortName(place.name) || 'Gas Station',
@@ -709,9 +724,7 @@ async function findNearestGasStation(location, options = {}) {
         isOpenNow: typeof place.currentOpeningHours?.openNow === 'boolean'
           ? place.currentOpeningHours.openNow
           : null,
-        openingHoursPeriods: Array.isArray(place.regularOpeningHours?.periods)
-          ? place.regularOpeningHours.periods
-          : null
+        openingHoursPeriods
       };
 
       if (!bestCandidate || distanceFromQueryMeters < bestCandidate.distanceFromQueryMeters) {
@@ -788,6 +801,41 @@ async function findStationAlongRoute({
 
       const arrivalTime = computeArrivalTime(candidateDistance, departureDate, secondsPerMeter);
       const openingEvaluation = evaluateStationOpenState(station.openingHoursPeriods, arrivalTime);
+      const isOvernightArrival = isArrivalDuringOvernight(arrivalTime);
+
+      if (openingEvaluation.hoursAvailable === false && isOvernightArrival) {
+        const twentyFourHourStation = await findNearestGasStation(waypoint, {
+          maxDeviationMiles: deviationBudget,
+          usedPlaceIds,
+          requireTwentyFourHours: true
+        });
+
+        if (twentyFourHourStation) {
+          const distanceFromLastMilesTwentyFourHour = haversineDistance(
+            lastStopLocation,
+            twentyFourHourStation.location
+          ) / METERS_PER_MILE;
+
+          if (distanceFromLastMilesTwentyFourHour < minStopSpacingMiles) {
+            continue;
+          }
+
+          const twentyFourHourEvaluation = evaluateStationOpenState(
+            twentyFourHourStation.openingHoursPeriods,
+            arrivalTime
+          );
+
+          return {
+            ...twentyFourHourStation,
+            distanceFromStartMeters: candidateDistance,
+            distanceFromLastMiles: distanceFromLastMilesTwentyFourHour,
+            arrivalTime,
+            hoursAvailable: twentyFourHourEvaluation.hoursAvailable
+          };
+        }
+
+        continue;
+      }
 
       if (openingEvaluation.isOpen === false) {
         if (openingEvaluation.isTwentyFourHours && !backup24HourStation) {
@@ -1016,7 +1064,11 @@ function evaluateStationOpenState(periods, arrivalTime) {
       : normalizedArrival;
 
     if (arrivalForComparison >= normalizedOpen && arrivalForComparison <= normalizedClose) {
-      const durationMinutes = closeMinutes - openMinutes;
+      let durationMinutes = closeMinutes - openMinutes;
+      if (durationMinutes <= 0) {
+        durationMinutes += WEEK_MINUTES;
+      }
+
       return {
         isOpen: true,
         isTwentyFourHours: durationMinutes >= 24 * 60,
@@ -1025,20 +1077,49 @@ function evaluateStationOpenState(periods, arrivalTime) {
     }
   }
 
-  const has24HourPeriod = periods.some((period) => {
-    const open = period?.open;
-    const close = period?.close;
-    if (!open) return false;
-    if (!close) return true;
-    const openMinutes = (open.day ?? 0) * 24 * 60 + (open.hour ?? 0) * 60 + (open.minute ?? 0);
-    const closeMinutes = (close.day ?? 0) * 24 * 60 + (close.hour ?? 0) * 60 + (close.minute ?? 0);
-    const durationMinutes = closeMinutes - openMinutes;
-    return durationMinutes >= 24 * 60;
-  });
+  const has24HourPeriod = hasTwentyFourHourPeriod(periods);
 
   return {
     isOpen: false,
     isTwentyFourHours: has24HourPeriod,
     hoursAvailable: true
   };
+}
+
+function hasTwentyFourHourPeriod(periods) {
+  if (!Array.isArray(periods)) {
+    return false;
+  }
+
+  return periods.some((period) => {
+    const open = period?.open;
+    const close = period?.close;
+
+    if (!open) {
+      return false;
+    }
+
+    if (!close) {
+      return true;
+    }
+
+    const openMinutes = (open.day ?? 0) * 24 * 60 + (open.hour ?? 0) * 60 + (open.minute ?? 0);
+    const closeMinutes = (close.day ?? 0) * 24 * 60 + (close.hour ?? 0) * 60 + (close.minute ?? 0);
+    let durationMinutes = closeMinutes - openMinutes;
+
+    if (durationMinutes <= 0) {
+      durationMinutes += WEEK_MINUTES;
+    }
+
+    return durationMinutes >= 24 * 60;
+  });
+}
+
+function isArrivalDuringOvernight(arrivalTime) {
+  if (!(arrivalTime instanceof Date) || Number.isNaN(arrivalTime.getTime())) {
+    return false;
+  }
+
+  const hour = arrivalTime.getHours();
+  return hour >= OVERNIGHT_START_HOUR || hour < OVERNIGHT_END_HOUR;
 }
