@@ -8,6 +8,15 @@ const toNumber = (value) => {
   return Number.isNaN(num) ? null : num;
 };
 
+const getField = (row, keys) => {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null) {
+      return row[key];
+    }
+  }
+  return undefined;
+};
+
 const mapDistinctValues = (rows, key) => {
   if (!Array.isArray(rows)) {
     return [];
@@ -104,17 +113,17 @@ const SupabaseVehicleService = {
 
     const vehicle = {
       ...data,
-      year: toNumber(data.year),
-      UCity: toNumber(data.UCity),
-      UHighway: toNumber(data.UHighway),
-      tank_size: toNumber(data.tank_size ?? data.tankSize),
-      range: toNumber(data.range),
-      rangeCity: toNumber(data.rangeCity),
-      rangeHwy: toNumber(data.rangeHwy),
-      charge120: toNumber(data.charge120),
-      charge240: toNumber(data.charge240),
-      cylinders: toNumber(data.cylinders),
-      displ: toNumber(data.displ),
+      year: toNumber(getField(data, ['year'])),
+      UCity: toNumber(getField(data, ['UCity', 'ucity'])),
+      UHighway: toNumber(getField(data, ['UHighway', 'uhighway'])),
+      tank_size: toNumber(getField(data, ['tank_size', 'tankSize'])),
+      range: toNumber(getField(data, ['range'])),
+      rangeCity: toNumber(getField(data, ['rangeCity', 'rangecity'])),
+      rangeHwy: toNumber(getField(data, ['rangeHwy', 'rangehwy'])),
+      charge120: toNumber(getField(data, ['charge120'])),
+      charge240: toNumber(getField(data, ['charge240'])),
+      cylinders: toNumber(getField(data, ['cylinders'])),
+      displ: toNumber(getField(data, ['displ'])),
     };
 
     if (!vehicle.range || vehicle.range <= 0) {
