@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import tf from '@tensorflow/tfjs-node';
 import VehicleDataService from './services/VehicleDataService.js';
 import CarRangeModel from './models/CarRangeModel.js';
+import vehicleRouter from './routes/vehicleRoutes.js';
 
 dotenv.config();
 
@@ -66,6 +67,9 @@ app.use(morgan('combined'));
 // Body parsing
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
+
+// Supabase vehicle endpoints
+app.use('/api/vehicles', vehicleRouter);
 
 // Initialize services
 let carModel;

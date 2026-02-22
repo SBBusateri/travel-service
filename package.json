@@ -9,10 +9,15 @@
     "dev": "node --watch src/index.js",
     "test": "jest"
   },
-  "keywords": ["travel", "api", "backend"],
+  "keywords": [
+    "travel",
+    "api",
+    "backend"
+  ],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@supabase/supabase-js": "^2.97.0",
     "@tensorflow/tfjs-node": "^4.22.0",
     "axios": "^1.8.1",
     "cors": "^2.8.5",
